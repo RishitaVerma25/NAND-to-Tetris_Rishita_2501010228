@@ -1,0 +1,103 @@
+// This file is part of www.nand2tetris.org
+// and the book "The Elements of Computing Systems"
+// by Nisan and Schocken, MIT Press.
+// File name: capstone/part-a-computer/CPU.hdl
+
+/**
+ * The Hack Central Processing Unit (CPU).
+ * Parses the binary instruction and executes it according to the Hack machine language specification.
+ * In the case of a C-instruction, computes the function specified by the instruction.
+ * If the instruction specifies to read a memory value, the inM input is expected to contain this value.
+ * If the instruction specifies to write a value to the memory, sets the outM output to this value,
+ * sets the addressM output to the target address, and asserts the writeM output (when writeM == 0, any value may appear in outM).
+ * If the reset input is 0, the CPU fetches the next instruction by incrementing pc by 1;
+ * If reset is 1, sets pc to 0 so that the next instruction fetched will be the first instruction of the program.
+ */
+CHIP CPU {
+
+    IN  inM[16],         // M value input  (from data memory)
+        instruction[16], // Instruction for execution
+        reset;           // Signals whether to re-start the current
+                         // program (reset==1) or continue executing
+                         // the current program (reset==0).
+
+    OUT outM[16],        // M value output
+        writeM,          // Write to M? 
+        addressM[15],    // Address in data memory (of M)
+        pc[15];          // address of next instruction
+
+    PARTS:
+    // -------------------------------------------------------------
+    // 1. Instruction Decoding
+    // -------------------------------------------------------------
+    // instruction[15] == 0 -> A-instruction (@value)
+    // instruction[15] == 1 -> C-instruction (dest=comp;jump)
+    Not(in=instruction[15], out=isA);
+    Not(in=isA, out=isC);
+
+    // -------------------------------------------------------------
+    // 2. A-Register and Input Mux
+    // -------------------------------------------------------------
+    // A-register input is instruction if A-instruction, or ALU output if C-instruction
+    Mux16(a=instruction, b=outALU, sel=instruction[15], out=inA);
+
+    // Load A if A-instruction OR (C-instruction AND dest includes A, bit 5)
+    And(a=isC, b=instruction[5], out=cLoadsA);
+    Or(a=isA, b=cLoadsA, out=loadA);
+    ARegister(in=inA, load=loadA, out=outA, out[0..14]=addressM);
+
+    // -------------------------------------------------------------
+    // 3. ALU Input Mux (A vs M)
+    // -------------------------------------------------------------
+    // Bit 12 ('a' bit) selects between A-register (0) and inM (1)
+    Mux16(a=outA, b=inM, sel=instruction[12], out=inALU);
+
+    // -------------------------------------------------------------
+    // 4. D-Register
+    // -------------------------------------------------------------
+    // Load D if C-instruction AND dest includes D (bit 4)
+    And(a=isC, b=instruction[4], out=loadD);
+    DRegister(in=outALU, load=loadD, out=outD);
+
+    // -------------------------------------------------------------
+    // 5. ALU Execution
+    // -------------------------------------------------------------
+    // Control bits: instruction[11..6] correspond to zx, nx, zy, ny, f, no
+    ALU(x=outD, y=inALU,
+        zx=instruction[11],
+        nx=instruction[10],
+        zy=instruction[9],
+        ny=instruction[8],
+        f=instruction[7],
+        no=instruction[6],
+        out=outALU, out=outM,
+        zr=zr, ng=ng);
+
+    // Write to Memory (M) if C-instruction AND dest includes M (bit 3)
+    And(a=isC, b=instruction[3], out=writeM);
+
+    // -------------------------------------------------------------
+    // 6. Jump Logic & Program Counter (PC)
+    // -------------------------------------------------------------
+    // Calculate if ALU output is strictly positive (> 0)
+    Or(a=zr, b=ng, out=lteZero);
+    Not(in=lteZero, out=isPositive);
+
+    // Evaluate jump conditions from instruction[2..0]:
+    // j1 (bit 2): jump if out < 0 (ng)
+    // j2 (bit 1): jump if out == 0 (zr)
+    // j3 (bit 0): jump if out > 0 (isPositive)
+    And(a=instruction[2], b=ng, out=jumpLT);
+    And(a=instruction[1], b=zr, out=jumpEQ);
+    And(a=instruction[0], b=isPositive, out=jumpGT);
+
+    Or(a=jumpLT, b=jumpEQ, out=jumpLE);
+    Or(a=jumpLE, b=jumpGT, out=jumpConditionMet);
+
+    // Only jump if this is a C-instruction
+    And(a=isC, b=jumpConditionMet, out=loadPC);
+
+    // PC: loads from A-register if loadPC is 1, otherwise increments.
+    // Reset restarts from address 0.
+    PC(in=outA, load=loadPC, inc=true, reset=reset, out[0..14]=pc);
+}
